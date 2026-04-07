@@ -1,12 +1,16 @@
 # Copyright (c) 2023 Robotics and AI Institute LLC dba RAI Institute. All rights reserved.
 
-"""This module provides APIs to write ROS message specifications."""
+"""This module provides APIs to write ROS message and service specifications."""
 
 import os
 import pathlib
-from typing import List, Optional, Union
+from typing import TYPE_CHECKING, List, Optional, Union
 
+import inflection
 from rosidl_adapter.parser import BaseType, Field, MessageSpecification, Type
+
+if TYPE_CHECKING:
+    from proto2ros.equivalences import ServiceEquivalence
 
 
 def dump_as_comments(content: str) -> str:
@@ -65,3 +69,51 @@ def which_message_specification(
     if root is None:
         root = "."
     return pathlib.Path(root) / f"{message_spec.msg_name}.msg"
+
+
+def dump_service_specification(service_eq: "ServiceEquivalence") -> str:
+    """Dumps a ROS service specification to a string.
+
+    The output format is the standard ROS ``.srv`` format: a single field
+    referencing the request ``.msg`` type, a ``---`` separator line, and a
+    single field referencing the response ``.msg`` type.
+
+    Either side is left empty (void) when the corresponding Protobuf type is
+    ``google.protobuf.Empty`` (i.e. when the equivalence is ``None``).
+
+    Using message references rather than inlining fields keeps the ``.srv``
+    clean and consistent with the generated ``.msg`` files, which already
+    handle ``has_field`` / ``*_FIELD_SET`` presence tracking correctly.
+
+    Args:
+        service_eq: the service equivalence relation to dump.
+
+    Returns:
+        the ``.srv`` file content as a string.
+    """
+    def _side(eq: "Optional[Equivalence]") -> str:  # type: ignore[name-defined]
+        if eq is None:
+            return ""
+        spec = eq.message_spec
+        field_name = inflection.underscore(spec.msg_name)
+        return f"{spec.base_type} {field_name}"
+
+    return _side(service_eq.request_equivalence) + "\n---\n" + _side(service_eq.response_equivalence)
+
+
+def which_service_specification(
+    service_eq: "ServiceEquivalence",
+    root: Optional[Union[str, os.PathLike[str]]] = None,
+) -> pathlib.Path:
+    """Returns a .srv file path for a given service equivalence.
+
+    Args:
+        service_eq: the service equivalence relation.
+        root: optional root directory for the .srv file.
+
+    Returns:
+        the full .srv file path.
+    """
+    if root is None:
+        root = "."
+    return pathlib.Path(root) / f"{service_eq.srv_name}.srv"

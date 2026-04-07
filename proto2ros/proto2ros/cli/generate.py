@@ -15,9 +15,14 @@ from google.protobuf.descriptor_pb2 import FileDescriptorProto
 from proto2ros.configuration import Configuration
 from proto2ros.dependencies import fix_dependency_cycles
 from proto2ros.descriptors.sources import read_source_descriptors
-from proto2ros.equivalences import Equivalence, all_message_specifications, extract_equivalences
+from proto2ros.equivalences import Equivalence, ServiceEquivalence, all_message_specifications, extract_equivalences, extract_service_equivalences
 from proto2ros.output.cpp import dump_conversions_cpp_sources, to_pb2_cpp_header, to_ros_cpp_header
-from proto2ros.output.interfaces import dump_message_specification, which_message_specification
+from proto2ros.output.interfaces import (
+    dump_message_specification,
+    dump_service_specification,
+    which_message_specification,
+    which_service_specification,
+)
 from proto2ros.output.python import (
     dump_conversions_python_module,
     dump_specifications_python_module,
@@ -58,6 +63,21 @@ def do_generate(args: argparse.Namespace) -> int:
     # Extract annotated message specifications from equivalences.
     message_specifications = list(all_message_specifications(equivalences))
     fix_dependency_cycles(message_specifications, quiet=args.dry)
+
+    # Build a lookup from fully qualified Protobuf type name -> Equivalence,
+    # used to resolve request/response types for RPC methods.
+    equivalences_by_proto_type = {
+        eq.message_spec.annotations["proto-type"]: eq
+        for eq in equivalences
+        if "proto-type" in eq.message_spec.annotations
+    }
+
+    # Compute service equivalences from all RPC definitions in the source descriptors.
+    service_equivalences: List[ServiceEquivalence] = []
+    for source_descriptor in source_descriptors:
+        service_equivalences.extend(
+            extract_service_equivalences(source_descriptor, equivalences_by_proto_type, config)
+        )
 
     if not config.skip_implicit_imports:
         # Add target ROS package to configured Python imports.
@@ -114,6 +134,17 @@ def do_generate(args: argparse.Namespace) -> int:
         if args.force_message_gen or not args.dry:
             message_output_file.write_text(dump_message_specification(message_specification) + "\n")
         files_written.append(message_output_file)
+
+    services_output_directory = args.output_directory / "srv"
+    if service_equivalences and (args.force_message_gen or not args.dry):
+        services_output_directory.mkdir(exist_ok=True)
+
+    # Write service equivalences to .srv files.
+    for service_equivalence in service_equivalences:
+        service_output_file = which_service_specification(service_equivalence, services_output_directory)
+        if args.force_message_gen or not args.dry:
+            service_output_file.write_text(dump_service_specification(service_equivalence) + "\n")
+        files_written.append(service_output_file)
 
     # Write Python conversion APIs .py file.
     conversions_python_file = args.output_directory / "conversions.py"

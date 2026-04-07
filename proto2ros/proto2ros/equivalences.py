@@ -14,7 +14,7 @@ import dataclasses
 import functools
 import math
 from collections.abc import Sequence
-from typing import Any, Iterable, List, Optional, Set, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Union
 
 import inflection
 from google.protobuf.descriptor_pb2 import (
@@ -22,6 +22,8 @@ from google.protobuf.descriptor_pb2 import (
     EnumDescriptorProto,
     FieldDescriptorProto,
     FileDescriptorProto,
+    MethodDescriptorProto,
+    ServiceDescriptorProto,
     SourceCodeInfo,
 )
 from rosidl_adapter.parser import Constant, Field, MessageSpecification, Type
@@ -520,3 +522,146 @@ def extract_equivalences_from_source(
         if protofqn(source_descriptor, message_location) in config.message_mapping:
             continue  # skip mapped messages
         yield from extract_equivalences_from_message(message_type, source_descriptor, message_location, config)
+
+
+EMPTY_PROTO_TYPE = "google.protobuf.Empty"
+"""Fully qualified Protobuf type name for the well-known empty message type."""
+
+
+@dataclasses.dataclass
+class ServiceEquivalence:
+    """An equivalence relation between a Protobuf RPC method and a ROS service.
+
+    Each Protobuf ``rpc`` method within a ``service`` block maps to one ROS ``.srv`` file.
+    The ``.srv`` is composed of the equivalent ROS message content for the request type,
+    a ``---`` separator, and the equivalent ROS message content for the response type.
+
+    Either side may be ``None`` when the corresponding Protobuf type is
+    ``google.protobuf.Empty``, in which case that half of the ``.srv`` is left void.
+
+    Attributes:
+        proto_service: the Protobuf service descriptor containing the RPC method.
+        proto_method: the Protobuf RPC method descriptor.
+        request_equivalence: the equivalence relation for the request message type,
+            or ``None`` when the request is ``google.protobuf.Empty``.
+        response_equivalence: the equivalence relation for the response message type,
+            or ``None`` when the response is ``google.protobuf.Empty``.
+        srv_name: the ROS service name (CamelCase).
+    """
+
+    proto_service: ServiceDescriptorProto
+    proto_method: MethodDescriptorProto
+    request_equivalence: Optional[Equivalence]
+    response_equivalence: Optional[Equivalence]
+    srv_name: str
+
+
+def extract_service_equivalences(
+    source_descriptor: FileDescriptorProto,
+    equivalences_by_proto_type: Dict[str, Equivalence],
+    config: Configuration,
+) -> Iterable[ServiceEquivalence]:
+    """Extracts service equivalences for all Protobuf RPC methods in a source descriptor.
+
+    For each ``rpc`` method found in any ``service`` block, this function looks up the
+    already-computed :class:`Equivalence` objects for the request and response message
+    types and yields a :class:`ServiceEquivalence`.
+
+    Streaming RPCs (``client_streaming`` or ``server_streaming``) are skipped with a
+    warning, as they have no direct ROS service equivalent.
+
+    Args:
+        source_descriptor: the descriptor of the Protobuf source file.
+        equivalences_by_proto_type: a mapping from fully qualified Protobuf type names
+            (without leading dot) to their computed :class:`Equivalence` objects.
+        config: a suitable configuration for the procedure.
+
+    Yields:
+        :class:`ServiceEquivalence` instances, one per non-streaming RPC method.
+    """
+    import warnings
+
+    for _, service_descriptor in locate_repeated("service", source_descriptor):
+        service_name = inflection.camelize(service_descriptor.name)
+        for _, method_descriptor in locate_repeated("method", service_descriptor):
+            if method_descriptor.client_streaming or method_descriptor.server_streaming:
+                warnings.warn(
+                    f"Skipping streaming RPC '{service_descriptor.name}.{method_descriptor.name}': "
+                    "streaming RPCs have no direct ROS service equivalent.",
+                    stacklevel=2,
+                )
+                continue
+
+            # input_type / output_type are fully qualified with a leading dot, e.g. ".pkg.MsgName"
+            request_proto_type = method_descriptor.input_type.lstrip(".")
+            response_proto_type = method_descriptor.output_type.lstrip(".")
+
+            # google.protobuf.Empty maps to a void (None) side in the .srv file.
+            request_eq: Optional[Equivalence]
+            response_eq: Optional[Equivalence]
+
+            if request_proto_type == EMPTY_PROTO_TYPE:
+                request_eq = None
+            else:
+                request_eq = equivalences_by_proto_type.get(request_proto_type)
+                if request_eq is None:
+                    if not config.passthrough_unknown:
+                        warnings.warn(
+                            f"Skipping RPC '{service_descriptor.name}.{method_descriptor.name}': "
+                            f"request type '{request_proto_type}' has no known ROS equivalent.",
+                            stacklevel=2,
+                        )
+                        continue
+                    request_eq = _make_anyproto_equivalence(request_proto_type, config)
+
+            if response_proto_type == EMPTY_PROTO_TYPE:
+                response_eq = None
+            else:
+                response_eq = equivalences_by_proto_type.get(response_proto_type)
+                if response_eq is None:
+                    if not config.passthrough_unknown:
+                        warnings.warn(
+                            f"Skipping RPC '{service_descriptor.name}.{method_descriptor.name}': "
+                            f"response type '{response_proto_type}' has no known ROS equivalent.",
+                            stacklevel=2,
+                        )
+                        continue
+                    response_eq = _make_anyproto_equivalence(response_proto_type, config)
+
+            method_name = inflection.camelize(method_descriptor.name)
+            srv_name = f"{service_name}{method_name}"
+            yield ServiceEquivalence(
+                proto_service=service_descriptor,
+                proto_method=method_descriptor,
+                request_equivalence=request_eq,
+                response_equivalence=response_eq,
+                srv_name=srv_name,
+            )
+
+
+def _make_anyproto_equivalence(proto_type: str, config: Configuration) -> Equivalence:
+    """Creates a stub Equivalence backed by proto2ros/AnyProto for unknown message types.
+
+    Args:
+        proto_type: fully qualified Protobuf type name (without leading dot).
+        config: a suitable configuration for the procedure.
+
+    Returns:
+        a stub :class:`Equivalence` with an empty :class:`MessageSpecification`.
+    """
+    # Derive a ROS package name: use the first matching package_mapping entry, or "proto2ros".
+    ros_package = "proto2ros"
+    for proto_package, mapped_package in config.package_mapping.items():
+        if proto_type.startswith(proto_package + ".") or proto_type == proto_package:
+            ros_package = mapped_package
+            break
+    parts = proto_type.split(".")
+    ros_name = inflection.camelize("_".join(parts))
+    field = Field(Type("proto2ros/AnyProto"), "data")
+    field.annotations["optional"] = False
+    stub_spec = MessageSpecification(ros_package, ros_name, [field], [])
+    stub_spec.annotations["proto-type"] = proto_type
+    stub_spec.annotations["proto-class"] = "message"
+    stub_spec.annotations["has-optionals"] = False
+    stub_spec.annotations["map-entry"] = False
+    return Equivalence(proto_spec=DescriptorProto(), message_spec=stub_spec)

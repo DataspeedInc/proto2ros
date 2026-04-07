@@ -273,3 +273,17 @@ message Goal {
     google.protobuf.Any target = 1;
     google.protobuf.Any roi = 2;
 }
+
+// HVAC control service.
+service HVACControl {
+    // Set HVAC control parameters and get back a diagnostic.
+    rpc Control(HVACControlRequest) returns (Diagnostic);
+    // Execute a remote command.
+    rpc Execute(RemoteExecutionRequest) returns (RemoteExecutionResult);
+}
+
+// HTTP service.
+service HTTPService {
+    // Send an HTTP request and receive a response.
+    rpc Send(HTTP.Request) returns (HTTP.Response);
+}

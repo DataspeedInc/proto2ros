@@ -153,7 +153,7 @@ function(proto2ros_generate target)
   add_custom_target(${target} DEPENDS ${output_files})
 
   set(interface_files ${output_files})
-  list(FILTER interface_files INCLUDE REGEX ".*\.msg$")
+  list(FILTER interface_files INCLUDE REGEX ".*\.(msg|srv)$")
   string(REPLACE "${OUTPUT_PATH}/" "${OUTPUT_PATH}:" interface_tuples "${interface_files}")
   set(python_sources ${output_files})
   list(FILTER python_sources INCLUDE REGEX ".*\.py$")

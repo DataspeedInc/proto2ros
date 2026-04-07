@@ -19,7 +19,17 @@ def test_message_generation() -> None:
     cmake_binary_dir = pathlib.Path(os.environ["CMAKE_BINARY_DIR"])
     gen_msg_dir = cmake_binary_dir / "proto2ros_generate" / "proto2ros_tests" / "msg"
     ref_msg_dir = pathlib.Path(__file__).resolve().parent / "generated"
-    _, mismatch, errors = filecmp.cmpfiles(gen_msg_dir, ref_msg_dir, os.listdir(ref_msg_dir))
+    ref_msg_files = [f for f in os.listdir(ref_msg_dir) if f.endswith(".msg")]
+    _, mismatch, errors = filecmp.cmpfiles(gen_msg_dir, ref_msg_dir, ref_msg_files)
+    assert not mismatch, mismatch
+    assert not errors, errors
+
+
+def test_service_generation() -> None:
+    cmake_binary_dir = pathlib.Path(os.environ["CMAKE_BINARY_DIR"])
+    gen_srv_dir = cmake_binary_dir / "proto2ros_generate" / "proto2ros_tests" / "srv"
+    ref_srv_dir = pathlib.Path(__file__).resolve().parent / "generated" / "srv"
+    _, mismatch, errors = filecmp.cmpfiles(gen_srv_dir, ref_srv_dir, os.listdir(ref_srv_dir))
     assert not mismatch, mismatch
     assert not errors, errors
 
